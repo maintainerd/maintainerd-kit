@@ -67,6 +67,68 @@ func UnaryInterceptor(verify VerifyFunc) grpc.UnaryServerInterceptor {
 	}
 }
 
+// HasScope reports whether the principal carries the given scope/permission.
+func (p *Principal) HasScope(scope string) bool {
+	for _, s := range p.Scopes {
+		if s == scope {
+			return true
+		}
+	}
+	return false
+}
+
+// HasAnyScope reports whether the principal carries at least one of the scopes.
+func (p *Principal) HasAnyScope(scopes ...string) bool {
+	for _, s := range scopes {
+		if p.HasScope(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// RequireScope wraps a handler so it runs only when the request's principal
+// (placed by HTTPMiddleware) carries the given scope; otherwise it 403s. Chain
+// it after HTTPMiddleware: HTTPMiddleware(verify)(RequireScope("core:admin")(h)).
+func RequireScope(scope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, ok := PrincipalFromContext(r.Context())
+			if !ok || !p.HasScope(scope) {
+				http.Error(w, `{"error":"insufficient scope"}`, http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// StreamInterceptor enforces a valid token on gRPC streaming calls and carries
+// the principal into the stream handler's context (read with PrincipalFromContext).
+func StreamInterceptor(verify VerifyFunc) grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		token := bearerFromMD(ss.Context())
+		if token == "" {
+			return status.Error(codes.Unauthenticated, "missing bearer token")
+		}
+		p, err := verify(ss.Context(), token)
+		if err != nil {
+			return status.Error(codes.Unauthenticated, "invalid token")
+		}
+		ctx := context.WithValue(ss.Context(), ctxKey{}, p)
+		return handler(srv, &principalStream{ServerStream: ss, ctx: ctx})
+	}
+}
+
+// principalStream overrides Context() so downstream stream handlers see the
+// principal placed by StreamInterceptor.
+type principalStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s *principalStream) Context() context.Context { return s.ctx }
+
 func bearer(header string) string {
 	if len(header) > 7 && strings.EqualFold(header[:7], "bearer ") {
 		return strings.TrimSpace(header[7:])
