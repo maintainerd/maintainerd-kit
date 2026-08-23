@@ -45,8 +45,14 @@ func NormalizePort(p string) string {
 
 // Base is the configuration every maintainerd service carries.
 type Base struct {
-	AppEnv         string // "development" or "production"
-	LogLevel       string // debug|info|warn|error
+	AppEnv   string // "development" or "production"
+	LogLevel string // debug|info|warn|error
+
+	// SecretProvider is the raw SECRET_PROVIDER value, UNVALIDATED. It is a
+	// convenience read, not a selection: pass it through secret.ValidateProvider
+	// before acting on it, because defaulting an unrecognised name to "env" is the
+	// fail-open the secret package exists to prevent — a typo would start the service
+	// reading environment variables while the operator believed it was reading Vault.
 	SecretProvider string // SECRET_PROVIDER (default "env")
 }
 
